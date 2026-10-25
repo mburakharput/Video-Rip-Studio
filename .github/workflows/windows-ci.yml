@@ -76,7 +76,7 @@ jobs:
         run: |
           choco install innosetup --yes --no-progress
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
-          $compiler = Join-Path $env:ProgramFiles(x86) 'Inno Setup 6\ISCC.exe'
+          $compiler = Join-Path 'C:\Program Files (x86)' 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $compiler)) { throw 'Inno Setup compiler missing' }
           & $compiler 'installer\VideoRipStudio.iss'
           if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
