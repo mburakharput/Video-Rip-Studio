@@ -39,6 +39,21 @@ class SignedUpdateTests(unittest.TestCase):
         with self.assertRaises(ReleaseSignatureError):
             self.verify()
 
+    def test_reject_signed_installer_name_from_other_application(self):
+        self.record["name"] = "OtherApp-Setup-0.3.2.exe"
+        with self.assertRaises(ReleaseSignatureError):
+            self.verify(name="OtherApp-Setup-0.3.2.exe")
+
+    def test_reject_signed_oversized_installer(self):
+        self.record["size"] = 2 * 1024**3 + 1
+        with self.assertRaises(ReleaseSignatureError):
+            self.verify(size=self.record["size"])
+
+    def test_reject_signed_schema_as_boolean(self):
+        self.record["schema"] = True
+        with self.assertRaises(ReleaseSignatureError):
+            self.verify()
+
     def test_reject_mismatched_version(self):
         with self.assertRaises(ReleaseSignatureError):
             self.verify(version="0.3.3")
