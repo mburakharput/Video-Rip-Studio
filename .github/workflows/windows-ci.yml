@@ -19,8 +19,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-          cache: pip
-          cache-dependency-path: "src/requirements.txt"
       - name: Extract reviewed sources
         shell: pwsh
         run: |
