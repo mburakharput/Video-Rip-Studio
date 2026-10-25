@@ -1,0 +1,77 @@
+name: Extract reviewed source archive
+
+on:
+  push:
+    branches: [feature/source-tree-and-ci]
+    paths:
+      - "Video-Rip-Studio-v0.3.1-Kaynak.zip"
+      - ".github/workflows/extract-source.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Validate and extract source safely
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          import shutil
+          archive = Path("Video-Rip-Studio-v0.3.1-Kaynak.zip")
+          destination = Path("source-v0.3.1")
+          if not archive.is_file():
+              raise SystemExit("Source archive missing")
+          if destination.exists():
+              shutil.rmtree(destination)
+          destination.mkdir()
+          with ZipFile(archive) as z:
+              members = z.infolist()
+              if len(members) > 2000:
+                  raise SystemExit("Archive has too many entries")
+              if sum(x.file_size for x in members) > 150 * 1024 * 1024:
+                  raise SystemExit("Archive uncompressed size too large")
+              seen = set()
+              for member in members:
+                  name = member.filename.replace("\\", "/")
+                  p = PurePosixPath(name)
+                  if (not name or name.startswith("/") or ".." in p.parts
+                      or ":" in name or p.is_absolute()
+                      or any(part.lower() in {".git", ".github", "__pycache__"} for part in p.parts)):
+                      raise SystemExit(f"Unsafe archive entry: {name}")
+                  if member.external_attr >> 16 & 0o170000 == 0o120000:
+                      raise SystemExit(f"Symlink rejected: {name}")
+                  if p.as_posix().lower() in seen:
+                      raise SystemExit(f"Duplicate entry: {name}")
+                  seen.add(p.as_posix().lower())
+                  # Never commit credentials from a source archive.
+                  if any(part.lower() in {".env", ".ssh", ".aws", ".secrets"} for part in p.parts) or p.name.lower() in {"release.key", "id_rsa", "id_ed25519"}:
+                      raise SystemExit(f"Potential secret file: {name}")
+                  target = destination.joinpath(*p.parts)
+                  if member.is_dir():
+                      target.mkdir(parents=True, exist_ok=True)
+                  else:
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      with z.open(member) as src, target.open("wb") as dst:
+                          shutil.copyfileobj(src, dst)
+          print(f"Extracted {len(members)} archive entries to {destination}")
+          PY
+      - name: Commit extracted sources on feature branch
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- source-v0.3.1
+          if git diff --cached --quiet; then
+            echo "No source changes"
+          else
+            git commit -m "chore: unpack Video Rip Studio v0.3.1 sources for review"
+            git push
+          fi
