@@ -22,7 +22,7 @@ for name in ('KULLANIM.md','THIRD_PARTY.md','LICENSE','ROADMAP.md','TEST_SONUCLA
 notices = app/'THIRD_PARTY_LICENSES'
 notices.mkdir(exist_ok=True)
 shutil.copy2(Path(sys.base_prefix)/'LICENSE.txt',notices/'Python-LICENSE.txt')
-for name in ('PySide6','PySide6_Essentials','shiboken6','pyinstaller'):
+for name in ('PySide6','PySide6_Essentials','shiboken6','pyinstaller','PyNaCl','cffi','pycparser'):
     dist = importlib.metadata.distribution(name)
     target = notices/name
     target.mkdir(exist_ok=True)
@@ -42,7 +42,7 @@ archive(delivery/'Video-Rip-Studio-v0.3.1-Windows.zip', app.rglob('*'), delivery
 sources=[]
 for folder in ('video_rip_studio','tests','tools'):
     sources.extend((root/folder).rglob('*.py'))
-sources += [root/name for name in ('run_studio.py','requirements.txt','KULLANIM.md','THIRD_PARTY.md','LICENSE','ROADMAP.md','.gitignore','tools/build.ps1','VideoRipStudio.spec','installer/VideoRipStudio.iss','release/README-public.md','TEST_SONUCLARI.md','YAKLASIMLAR.md')]
+sources += [root/name for name in ('run_studio.py','requirements.txt','KULLANIM.md','THIRD_PARTY.md','LICENSE','ROADMAP.md','.gitignore','tools/build.ps1','VideoRipStudio.spec','installer/VideoRipStudio.iss','release/README-public.md','TEST_SONUCLARI.md','YAKLASIMLAR.md','RELEASE_SIGNING.md')]
 archive(delivery/'Video-Rip-Studio-v0.3.1-Kaynak.zip',sources,root)
 checksums = []
 for p in sorted(delivery.glob('*.zip')):
