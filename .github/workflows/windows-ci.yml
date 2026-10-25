@@ -70,6 +70,26 @@ jobs:
         working-directory: src
         shell: pwsh
         run: ./tools/build.ps1
+      - name: Compile Windows installer
+        working-directory: src
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          $compiler = Join-Path $env:ProgramFiles(x86) 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $compiler)) { throw 'Inno Setup compiler missing' }
+          & $compiler 'installer\VideoRipStudio.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+          if (-not (Test-Path 'release\VideoRipStudio-Setup-0.3.1.exe')) {
+            throw 'Expected setup file missing'
+          }
+      - name: Upload Windows installer candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoRipStudio-v0.3.1-Setup-candidate
+          path: src/release/VideoRipStudio-Setup-0.3.1.exe
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload reviewed portable package
         uses: actions/upload-artifact@v4
         with:
