@@ -6,6 +6,7 @@ on:
     paths:
       - "Video-Rip-Studio-v0.3.1-Kaynak.zip"
       - ".github/workflows/windows-ci.yml"
+      - "source-v0.3.1/**"
   workflow_dispatch:
 
 permissions:
@@ -48,6 +49,10 @@ jobs:
                       with z.open(i) as s, target.open("wb") as d:
                           shutil.copyfileobj(s, d)
           '@ | python -
+      - name: Use reviewed sources
+        shell: pwsh
+        run: |
+          Copy-Item -Path source-v0.3.1/* -Destination src -Recurse -Force
       - name: Install build requirements
         working-directory: src
         shell: pwsh
