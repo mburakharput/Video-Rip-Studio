@@ -1,0 +1,71 @@
+name: Video Rip Studio Windows CI
+
+on:
+  push:
+    branches: [feature/source-tree-and-ci]
+    paths:
+      - "Video-Rip-Studio-v0.3.1-Kaynak.zip"
+      - ".github/workflows/windows-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: "src/requirements.txt"
+      - name: Extract reviewed sources
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          import shutil
+          archive = Path("Video-Rip-Studio-v0.3.1-Kaynak.zip")
+          destination = Path("src")
+          destination.mkdir(exist_ok=True)
+          with ZipFile(archive) as z:
+              items = z.infolist()
+              if len(items) > 2000 or sum(i.file_size for i in items) > 150 * 1024**2:
+                  raise SystemExit("Archive limits exceeded")
+              for i in items:
+                  name = i.filename.replace("\\", "/")
+                  p = PurePosixPath(name)
+                  if name.startswith("/") or ".." in p.parts or ":" in name:
+                      raise SystemExit("Unsafe path")
+                  if i.external_attr >> 16 & 0o170000 == 0o120000:
+                      raise SystemExit("Symlink forbidden")
+                  target = destination.joinpath(*p.parts)
+                  if i.is_dir():
+                      target.mkdir(parents=True, exist_ok=True)
+                  else:
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      with z.open(i) as s, target.open("wb") as d:
+                          shutil.copyfileobj(s, d)
+          '@ | python -
+      - name: Install build requirements
+        working-directory: src
+        shell: pwsh
+        run: python -m pip install -r requirements.txt
+      - name: Run unit tests
+        working-directory: src
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
+      - name: Run Windows build and packaged self-test
+        working-directory: src
+        shell: pwsh
+        run: ./tools/build.ps1
+      - name: Upload reviewed portable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoRipStudio-v0.3.1-Windows-candidate
+          path: src/delivery/Video-Rip-Studio-v0.3.1-Windows.zip
+          if-no-files-found: error
+          retention-days: 7
