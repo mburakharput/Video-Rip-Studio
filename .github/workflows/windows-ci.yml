@@ -88,11 +88,21 @@ jobs:
           if (-not (Test-Path 'release\VideoRipStudio-Setup-0.3.1.exe')) {
             throw 'Expected setup file missing'
           }
+      - name: Record Windows installer SHA-256
+        working-directory: src
+        shell: pwsh
+        run: |
+          $setup = 'release/VideoRipStudio-Setup-0.3.1.exe'
+          $hash = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
+          "$hash  VideoRipStudio-Setup-0.3.1.exe" | Set-Content -Path 'release/SHA256SUMS.txt' -Encoding ascii
+          if (-not (Test-Path 'release/SHA256SUMS.txt')) { throw 'Checksum file missing' }
       - name: Upload Windows installer candidate
         uses: actions/upload-artifact@v4
         with:
           name: VideoRipStudio-v0.3.1-Setup-candidate
-          path: src/release/VideoRipStudio-Setup-0.3.1.exe
+          path: |
+            src/release/VideoRipStudio-Setup-0.3.1.exe
+            src/release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
       - name: Upload reviewed portable package
