@@ -10,7 +10,7 @@ import re
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nacl.signing import SigningKey
-from video_rip_studio.signed_release import verify_release
+from video_rip_studio.signed_release import verify_release, TRUSTED_PUBLIC_KEY
 
 def sign(installer, key_file, public_key_hex):
     setup = Path(installer).resolve(strict=True)
@@ -18,7 +18,7 @@ def sign(installer, key_file, public_key_hex):
     if not match:
         raise ValueError("Unexpected installer name")
     version=match.group(1)
-    if not re.fullmatch(r"[0-9a-f]{64}",public_key_hex):
+    if public_key_hex != TRUSTED_PUBLIC_KEY:
         raise ValueError("Invalid publisher key")
     seed=Path(key_file).read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}",seed):
@@ -58,7 +58,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--installer",required=True)
     parser.add_argument("--key-file",required=True)
-    parser.add_argument("--public-key",required=True)
+    parser.add_argument("--public-key",default=TRUSTED_PUBLIC_KEY)
     a=parser.parse_args()
     for path in sign(a.installer,a.key_file,a.public_key):
         print(path)
