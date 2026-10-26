@@ -7,6 +7,8 @@ import re
 from nacl.signing import VerifyKey
 from nacl.exceptions import BadSignatureError
 
+TRUSTED_PUBLIC_KEY = "54a4d3b06010f6403450dd42e0bd7d1a8a5d608fb2651c85f1f366ac55c314ab"
+
 class ReleaseSignatureError(ValueError):
     pass
 
