@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from video_rip_studio.signed_release import verify_release, ReleaseSignatureError
+from video_rip_studio.signed_release import verify_release, ReleaseSignatureError, TRUSTED_PUBLIC_KEY
 
 def verify_package(installer, manifest, signature, public_key):
     setup=Path(installer)
@@ -29,7 +29,7 @@ if __name__=="__main__":
     p.add_argument("--installer",required=True)
     p.add_argument("--manifest",required=True)
     p.add_argument("--signature",required=True)
-    p.add_argument("--public-key",required=True)
+    p.add_argument("--public-key",default=TRUSTED_PUBLIC_KEY)
     a=p.parse_args()
     verify_package(a.installer,a.manifest,a.signature,a.public_key)
     print("Signed installer verification: PASS")
