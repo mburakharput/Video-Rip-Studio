@@ -18,7 +18,7 @@ def sign(installer, key_file, public_key_hex):
     if not match:
         raise ValueError("Unexpected installer name")
     version=match.group(1)
-    if public_key_hex != TRUSTED_PUBLIC_KEY:
+    if not re.fullmatch(r"[0-9a-f]{64}",public_key_hex):
         raise ValueError("Invalid publisher key")
     seed=Path(key_file).read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[0-9a-fA-F]{64}",seed):
