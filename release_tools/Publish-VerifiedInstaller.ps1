@@ -1,4 +1,4 @@
-#requires -Version 7.2
+#requires -Version 5.1
 <#
 Verified publisher for applications with GitHub Actions build artifacts.
 Example: ./release_tools/Publish-VerifiedInstaller.ps1 -BuildRunId 123 -SourceCommit '<40hex>' -InstallerSha256 '<64hex>' -App RunDows -Version 0.9.28
@@ -14,10 +14,11 @@ param(
  [switch]$Publish
 )
 $ErrorActionPreference = 'Stop'
-$cfg = @{
+$configs = @{
  RunDows = @{ Source = 'mburakharput/RunDows'; Prefix='RunDows'; ExpectedFile="RunDows-$Version-Setup-x64.exe" }
  VideoRipStudio = @{ Source = 'mburakharput/Video-Rip-Studio'; Prefix='VideoRipStudio'; ExpectedFile="VideoRipStudio-Setup-$Version.exe" }
-}[$App]
+}
+$cfg = $configs[$App]
 $target = 'mburakharput/uygulama-guncellemeleri'
 $tag = "$($cfg.Prefix)-v$Version"
 if (!(Get-Command gh -ErrorAction SilentlyContinue)) { throw 'GitHub CLI (gh) not found.' }
