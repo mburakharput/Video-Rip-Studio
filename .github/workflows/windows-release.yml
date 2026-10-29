@@ -2,12 +2,6 @@ name: Video Rip Studio - Windows build (manual)
 
 on:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: "Publish a NEW version to public update releases"
-        type: boolean
-        required: true
-        default: false
 
 permissions:
   contents: read
@@ -73,22 +67,3 @@ jobs:
             workspace/release/*.exe
             workspace/release/SHA256SUMS.txt
           if-no-files-found: error
-      - name: Publish installer (only when explicitly requested)
-        if: ${{ inputs.publish }}
-        shell: pwsh
-        working-directory: workspace
-        env:
-          GH_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
-        run: |
-          if (-not $env:GH_TOKEN) { throw 'Missing PUBLIC_RELEASE_TOKEN' }
-          $exe = @(Get-ChildItem 'release\VideoRipStudio-Setup-*.exe')
-          if ($exe.Count -ne 1) { throw 'Installer missing' }
-          $version = [regex]::Match($exe[0].Name, '^VideoRipStudio-Setup-(\d+\.\d+\.\d+)\.exe$').Groups[1].Value
-          if (-not $version) { throw 'Could not determine version from filename' }
-          $tag = "VideoRipStudio-v$version"
-          $repo = 'mburakharput/uygulama-guncellemeleri'
-          # Never overwrite the already migrated v0.3.1 release or any other version.
-          gh release view $tag --repo $repo *> $null
-          if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists. Bump the app version before publishing." }
-          gh release create $tag $exe[0].FullName 'release/SHA256SUMS.txt' --repo $repo --title "Video Rip Studio $version - Windows" --notes 'Windows x64 installer; source code is private. SHA256SUMS.txt contains the installer hash.'
-          if ($LASTEXITCODE -ne 0) { throw 'Release publish failed' }
