@@ -16,7 +16,7 @@ Bağımsız derleme sonucu `dist/VideoRipStudio.exe` ve gereken dosyalar `dist/`
 
 ## Güvenlik ve dağıtım
 
-Yayın deposu: `mburakharput/uygulama-guncellemeleri`. Güncelleme sistemi geçerli imzalı manifest olmadan kurulum çalıştırmamalıdır. İmza özel anahtarı ve kişisel bilgiler depoya eklenmez. Uygulamanın kaynak kodlarını dağıtım deposuna yüklemeyin.
+Yayın deposu: `mburakharput/Software-Releases`. Güncelleme sistemi geçerli imzalı manifest olmadan kurulum çalıştırmamalıdır. İmza özel anahtarı ve kişisel bilgiler depoya eklenmez. Uygulamanın kaynak kodlarını dağıtım deposuna yüklemeyin.
 
 Kullanım: `KULLANIM.md`; üçüncü taraf lisansları: `THIRD_PARTY.md`.
 
