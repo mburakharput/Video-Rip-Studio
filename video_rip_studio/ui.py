@@ -5,21 +5,92 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 from datetime import datetime
-from PySide6.QtCore import Qt, QThread, Signal, QSettings, QUrl
+from PySide6.QtCore import Qt, QThread, Signal, QSettings, QUrl, QTimer, QPoint
 from PySide6.QtGui import QDesktopServices, QFontDatabase, QIcon, QPixmap, QPainter, QPen, QColor, QPainterPath
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QFileDialog, QComboBox, QSpinBox, QLineEdit, QTextEdit,
-    QProgressBar, QGroupBox, QFormLayout, QMessageBox, QScrollArea, QCheckBox, QTabWidget, QListWidget, QListWidgetItem, QFrame, QDialog, QStyle, QStyleOptionButton
+    QProgressBar, QGroupBox, QFormLayout, QMessageBox, QScrollArea, QCheckBox, QTabWidget, QTabBar, QListWidget, QListWidgetItem, QFrame, QDialog, QStackedWidget, QStyle, QStyleOptionButton, QSizePolicy
 )
 from . import __version__
 from .core import find_tools, probe, Encoder, Cancelled
 from .profiles import PROFILES, GPU_PROFILE, GPU_PROFILES
 from .encoders import check_gpu_encoder, GPUCapability, GPU_ENCODERS
-from .settings import ProcessingOptions, save_preset, load_preset
+from .settings import ProcessingOptions, save_preset, load_preset, save_media_preset, load_media_preset
 from .jobs import Job, QueueRunner, comparison_report, recover_queue_report
+from .media_tasks import MediaTask, suggest_available_output
 from .history import list_history
 from .hardware import detect_hardware, fallback_hardware, recommend
+
+
+class WorkspaceTabs(QWidget):
+    """Independent tab strip + page stack, without QTabWidget's native base line.
+
+    Preserve the small QTabWidget API used by existing pages and tests.
+    """
+    currentChanged = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self._header = QHBoxLayout()
+        self._header.setContentsMargins(0, 0, 0, 0)
+        self._header.setSpacing(0)
+        self._bar = QTabBar(self)
+        self._bar.setObjectName('workspaceTabBar')
+        self._bar.setDrawBase(False)
+        self._bar.setExpanding(False)
+        self._bar.setFocusPolicy(Qt.TabFocus)
+        self._header.addWidget(self._bar, 0, Qt.AlignBottom)
+        self._header.addStretch(1)
+        body.addLayout(self._header)
+        self._pages = QStackedWidget(self)
+        self._pages.setObjectName('workspacePages')
+        body.addWidget(self._pages, 1)
+        self._bar.currentChanged.connect(self._switch_page)
+
+    def _switch_page(self, index):
+        if 0 <= index < self._pages.count():
+            self._pages.setCurrentIndex(index)
+        self.currentChanged.emit(index)
+
+    def setCornerWidget(self, widget, corner=Qt.TopRightCorner):
+        # Logo resides in a plain layout, never in QTabWidget's corner machinery.
+        self._header.addWidget(widget, 0, Qt.AlignRight | Qt.AlignVCenter)
+
+    def addTab(self, page, label):
+        return self.insertTab(self._pages.count(), page, label)
+
+    def insertTab(self, index, page, label):
+        index = max(0, min(index, self._pages.count()))
+        self._pages.insertWidget(index, page)
+        self._bar.insertTab(index, label)
+        if self._pages.currentIndex() != self._bar.currentIndex():
+            self._pages.setCurrentIndex(self._bar.currentIndex())
+        return index
+
+    def count(self):
+        return self._pages.count()
+
+    def widget(self, index):
+        return self._pages.widget(index)
+
+    def tabText(self, index):
+        return self._bar.tabText(index)
+
+    def setCurrentIndex(self, index):
+        self._bar.setCurrentIndex(index)
+        if self._pages.currentIndex() != index and 0 <= index < self._pages.count():
+            self._pages.setCurrentIndex(index)
+
+    def currentIndex(self):
+        return self._bar.currentIndex()
+
+    def tabBar(self):
+        return self._bar
+
 
 
 class SoftComboBox(QComboBox):
@@ -105,9 +176,15 @@ QLabel#metricValue { font-size:17px; font-weight:700; color:#edf6f9; background:
 QLabel#metricCaption { color:#aabfcf; font-size:12px; background:transparent; border:0; }
 QLabel#operationStatus { color:#bce4df; font-weight:600; background:transparent; }
 QFrame#metricCard { background:#1a2b39; border:1px solid #304959; border-radius:12px; }
+QFrame#mediaTaskSummary { background:#192c3b; border:1px solid #345364; border-radius:12px; }
 QFrame#actionDock { background:#1b2a39; border:1px solid #2c4152; border-radius:12px; }
+QFrame#logPanel { background:#172735; border:1px solid #345364; border-radius:12px; }
 QTabWidget::pane { background:#121d2a; border:none; margin-top:-3px; padding-top:0px; }
 QTabBar { border:0; background:transparent; }
+QStackedWidget#workspacePages { border:0; background:transparent; }
+QTabBar::base { border:0; background:transparent; height:0px; }
+QTabWidget#workspaceTabs::pane { border:0px; background:transparent; top:0px; }
+QTabWidget#workspaceTabs::tab-bar { alignment:left; }
 QTabBar::tab { background:#1a2c3b; color:#c6d8e4; padding:9px 14px; margin-right:5px; border:1px solid #23394a; border-radius:9px; font-weight:600; }
 QTabBar::tab:hover { background:#274251; color:#f2f9fb; }
 QTabBar::tab:selected { background:#346a6f; border-color:#467b80; color:#f3fffc; }
@@ -172,9 +249,15 @@ QLabel#metricValue { font-size:17px; font-weight:700; color:#173c4d; background:
 QLabel#metricCaption { color:#596e7e; font-size:12px; background:transparent; border:0; }
 QLabel#operationStatus { color:#1e776f; font-weight:600; background:transparent; }
 QFrame#metricCard { background:#ffffff; border:1px solid #d7e4eb; border-radius:12px; }
+QFrame#mediaTaskSummary { background:#eff7f8; border:1px solid #b5d2d8; border-radius:12px; }
 QFrame#actionDock { background:#edf3f8; border:1px solid #d8e5ed; border-radius:12px; }
+QFrame#logPanel { background:#ffffff; border:1px solid #c7dce6; border-radius:12px; }
 QTabWidget::pane { background:#f5f8fb; border:none; margin-top:-3px; padding-top:0px; }
 QTabBar { border:0; background:transparent; }
+QStackedWidget#workspacePages { border:0; background:transparent; }
+QTabBar::base { border:0; background:transparent; height:0px; }
+QTabWidget#workspaceTabs::pane { border:0px; background:transparent; top:0px; }
+QTabWidget#workspaceTabs::tab-bar { alignment:left; }
 QTabBar::tab { background:#e9f0f6; color:#385467; padding:9px 14px; margin-right:5px; border:1px solid #dce6ee; border-radius:9px; font-weight:600; }
 QTabBar::tab:hover { background:#dceaf0; color:#173c4d; }
 QTabBar::tab:selected { background:#c9e9e6; border-color:#b2dad7; color:#173c4d; }
@@ -230,16 +313,6 @@ def asset_path(*parts):
     base = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
     return base.joinpath('assets', *parts)
 
-class LogDialog(QDialog):
-    """Independent log window; notify its owner when closed by the user."""
-    closed = Signal()
-
-    def closeEvent(self, event):
-        super().closeEvent(event)
-        if event.isAccepted():
-            self.closed.emit()
-
-
 class Worker(QThread):
     progress = Signal(int, str, str)
     success = Signal(object)
@@ -255,6 +328,19 @@ class Worker(QThread):
         except Exception as e:
             self.failure.emit(str(e))
 
+class HomeLogHost(QWidget):
+    """Flexible blank area; an inline journal overlays the same allotted space.
+
+    The journal must not create a second row in the Home scroll layout;
+    otherwise QScrollArea grows its content and introduces a scrollbar.
+    """
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        panel = getattr(self, 'log_panel', None)
+        if panel is not None:
+            panel.setGeometry(self.rect())
+
+
 class Window(QMainWindow):
     def __init__(self, persist=True):
         super().__init__()
@@ -264,6 +350,7 @@ class Window(QMainWindow):
                 self.setWindowIcon(QIcon(str(candidate)))
                 break
         self.setMinimumSize(820, 600)
+        self.setAcceptDrops(True)
         self.settings = QSettings('VideoRipStudio', 'Studio') if persist else None
         self._theme = str(self.settings.value('ui/theme', 'Koyu')) if self.settings else 'Koyu'
         if self._theme not in ('Koyu', 'Açık'):
@@ -300,10 +387,11 @@ class Window(QMainWindow):
         shell = QVBoxLayout(root)
         shell.setContentsMargins(12, 8, 12, 8)
         shell.setSpacing(6)
-        self.advanced = QTabWidget()
+        self.advanced = WorkspaceTabs()
         self.advanced.setObjectName('workspaceTabs')
         shell.addWidget(self.advanced, 1)
         home_scroll = QScrollArea()
+        self.home_scroll = home_scroll
         home_scroll.setWidgetResizable(True)
         home_scroll.setFrameShape(QScrollArea.NoFrame)
         home = QWidget()
@@ -332,11 +420,27 @@ class Window(QMainWindow):
         self.add = QPushButton('+  Video ekle')
         self.add.setObjectName('primary')
         self.add.clicked.connect(self.choose_video)
-        help_button = QPushButton('Kurulum ve yardım')
-        help_button.clicked.connect(self.help)
         top.addWidget(self.add)
+        # Start and cancel actions belong beside the source-selection control,
+        # not in the bottom footer reserved for progress and the activity log.
+        self.action_controls = QWidget(home)
+        self.action_controls.setObjectName('actionControls')
+        actions = QHBoxLayout(self.action_controls)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(6)
+        self.test_button = QPushButton('Test kesiti oluştur')
+        self.encode_button = QPushButton('Tüm videoyu kodla')
+        self.encode_button.setObjectName('primary')
+        self.cancel_button = QPushButton('İptal et')
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel)
+        self.test_button.clicked.connect(lambda: self.encode(True))
+        self.encode_button.clicked.connect(lambda: self.encode(False))
+        actions.addWidget(self.test_button)
+        actions.addWidget(self.encode_button)
+        actions.addWidget(self.cancel_button)
+        top.addWidget(self.action_controls)
         top.addStretch()
-        top.addWidget(help_button)
         layout.addLayout(top)
         self.tool_status = QLabel('Araçlar: PATH veya uygulama yanındaki ffmpeg klasörü kullanılır.')
         self.tool_status.setObjectName('muted')
@@ -373,6 +477,10 @@ class Window(QMainWindow):
         output_layout.addWidget(self.output, 1)
         output_layout.addWidget(self.browse_output)
         output_layout.addWidget(self.open_output)
+        # Keep the upper forms at natural height; the log (or empty spacer)
+        # alone receives additional vertical space in the Home viewport.
+        source.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        output_box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         source_and_output = QHBoxLayout()
         source_and_output.setSpacing(8)
         source_and_output.addWidget(source, 3)
@@ -433,41 +541,48 @@ class Window(QMainWindow):
         clip_note.setObjectName('muted')
         clip_form.addRow(clip_note)
         # Give both cards the same height; keep the controls aligned at the top.
+        profile_box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        clip.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.home_profile_card = profile_box
         options.addWidget(profile_box, 3)
         options.addWidget(clip, 2)
         layout.addLayout(options)
-        layout.addStretch(1)
+        # When the log is closed, this spacer absorbs the empty lower area.
+        # When opened, the inline log replaces the spacer without covering cards.
+        self.home_fill = HomeLogHost(home)
+        self.home_fill.setObjectName('homeEmptySpace')
+        self.home_fill.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+        fill_layout = QVBoxLayout(self.home_fill)
+        fill_layout.setContentsMargins(0, 0, 0, 0)
+        fill_layout.setSpacing(0)
+        fill_layout.addStretch(1)
+        fill_buttons = QHBoxLayout()
+        fill_buttons.setContentsMargins(0, 0, 0, 0)
+        fill_buttons.addStretch(1)
+        self.toggle_log = QPushButton('Günlük', self.home_fill)
+        self.toggle_log.setCheckable(True)
+        self.toggle_log.setToolTip('İşlem günlüğünü ana ekranın alt bölümünde göster.')
+        self.toggle_log.toggled.connect(self.toggle_log_visibility)
+        fill_buttons.addWidget(self.toggle_log)
+        fill_layout.addLayout(fill_buttons)
+        layout.addWidget(self.home_fill, 1)
         self.build_processing_tab()
         self.build_queue_tab()
         self.build_history_tab()
         self.build_comparison_tab()
         self.build_settings_tab()
-        actions = QHBoxLayout()
-        self.test_button = QPushButton('Test kesiti oluştur')
-        self.encode_button = QPushButton('Tüm videoyu kodla')
-        self.encode_button.setObjectName('primary')
-        self.cancel_button = QPushButton('İptal et')
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.clicked.connect(self.cancel)
-        self.test_button.clicked.connect(lambda: self.encode(True))
-        self.encode_button.clicked.connect(lambda: self.encode(False))
-        actions.addWidget(self.test_button)
-        actions.addWidget(self.encode_button)
-        actions.addStretch()
-        actions.addWidget(self.cancel_button)
-        # Fixed action dock, independent of which workspace page is selected.
+        self.build_media_tab()
+        # Keep only progress and status in the permanent footer.
         action_dock = QFrame()
         action_dock.setObjectName('actionDock')
         dock = QVBoxLayout(action_dock)
         dock.setContentsMargins(8, 4, 8, 4)
         dock.setSpacing(2)
-        action_controls = QWidget()
-        action_controls.setObjectName('actionControls')
-        action_controls.setLayout(actions)
-        dock.addWidget(action_controls)
-        self.action_controls = action_controls
+        self.progress_footer_layout = dock
+        self.progress_footer_frame = action_dock
         self.bar = QProgressBar()
         self.bar.setValue(0)
+        self.bar.setVisible(False)  # Percent is meaningful only while a task runs.
         dock.addWidget(self.bar)
         self.progress_caption = QLabel('Hazır · %0')
         self.progress_caption.setObjectName('operationStatus')
@@ -476,42 +591,50 @@ class Window(QMainWindow):
         self.status = QLabel('Hazır · Kaynak dosyanız korunur; her çıktı benzersiz adla kaydedilir.')
         self.status.setWordWrap(True)
         dock.addWidget(self.status)
-        # Separate non-modal log window: opening it never changes the home layout.
-        self.log_dialog = LogDialog(self)
-        self.log_dialog.setStyleSheet(LIGHT_STYLE if self._theme == 'Açık' else STYLE)
-        self.log_dialog.setWindowTitle('Video Rip Studio · İşlem günlüğü')
-        self.log_dialog.resize(680, 320)
-        self.log_dialog.setMinimumSize(420, 220)
-        log_layout = QVBoxLayout(self.log_dialog)
-        log_layout.setContentsMargins(12, 12, 12, 12)
-        log_layout.setSpacing(8)
+        # Expandable log inside the main window; the permanent action dock stays below.
+        self.log_panel = QFrame(self.home_fill)
+        self.log_panel.setObjectName('logPanel')
+        # Overlay the already allocated flexible space; never add a new
+        # layout row when the journal opens (v38-v43 scroll regression).
+        self.log_panel.setMinimumHeight(0)
+        self.log_panel.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
+        log_layout = QVBoxLayout(self.log_panel)
+        log_layout.setContentsMargins(10, 6, 10, 8)
+        log_layout.setSpacing(4)
+        self.log_panel_layout = log_layout
         log_toolbar = QHBoxLayout()
+        log_toolbar.setSpacing(6)
         log_toolbar.addWidget(QLabel('İşlem ayrıntıları'))
         log_toolbar.addStretch()
         self.copy_log = QPushButton('Metni kopyala')
-        self.copy_log.setToolTip('Günlük penceresindeki metni panoya kopyalar; dosyayı değiştirmez.')
+        self.copy_log.setToolTip('Görünen günlük metnini kopyalar; günlük dosyasını değiştirmez.')
         self.copy_log.clicked.connect(self.copy_log_text)
         log_toolbar.addWidget(self.copy_log)
         self.clear_log = QPushButton('Ekranı temizle')
-        self.clear_log.setToolTip('Yalnızca görünür metni temizler; FFmpeg günlük dosyasına dokunmaz.')
+        self.clear_log.setToolTip('Yalnızca görünür metni temizler; FFmpeg günlük dosyasını değiştirmez.')
         log_toolbar.addWidget(self.clear_log)
-        log_button = QPushButton('Günlük dosyasını aç')
-        log_button.clicked.connect(self.open_log)
-        log_toolbar.addWidget(log_button)
+        log_file_button = QPushButton('Günlük dosyasını aç')
+        log_file_button.clicked.connect(self.open_log)
+        log_toolbar.addWidget(log_file_button)
+        self.close_log = QPushButton('Günlüğü kapat', self.log_panel)
+        self.close_log.setToolTip('Günlüğü gizler; kayıtları silmez.')
+        self.close_log.clicked.connect(lambda: self.toggle_log.setChecked(False))
+        log_toolbar.addWidget(self.close_log)
         log_layout.addLayout(log_toolbar)
-        self.log = QTextEdit(self.log_dialog)
+        self.log = QTextEdit(self.log_panel)
         self.log.setReadOnly(True)
+        self.log.setMinimumHeight(0)
+        self.log.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.log.setPlaceholderText('Henüz işlem günlüğü oluşmadı.')
         self.clear_log.clicked.connect(self.log.clear)
         log_layout.addWidget(self.log, 1)
-        self.toggle_log = QPushButton('Günlük')
-        self.toggle_log.setCheckable(True)
-        self.toggle_log.toggled.connect(self.toggle_log_visibility)
-        self.log_dialog.closed.connect(self.log_dialog_closed)
-        actions.insertWidget(3, self.toggle_log)
+        self.log_panel.setVisible(False)
+        # The log is a child of HomeLogHost, not a second QVBoxLayout row.
+        # Its size is exactly the space that Qt has already given the host.
+        self.home_fill.log_panel = self.log_panel
+        self.log_panel.setGeometry(self.home_fill.rect())
         shell.addWidget(action_dock, 0)
         self.advanced.insertTab(0, home_scroll, 'Ana ekran')
-        self.advanced.setDocumentMode(True)
         initial_tab = 0
         if self.settings and self._remember_tab:
             try:
@@ -547,6 +670,7 @@ class Window(QMainWindow):
         value.setWordWrap(True)
         box.addWidget(name)
         box.addWidget(value)
+        card.setFixedHeight(55)
         parent_layout.addWidget(card, 1)
         return value
 
@@ -554,20 +678,42 @@ class Window(QMainWindow):
         """Show encoding actions on Home; progress stays visible everywhere."""
         self.action_controls.setVisible(index == 0)
         self.progress_caption.setVisible(False)
+        if index == 0 and self.toggle_log.isChecked():
+            QTimer.singleShot(0, self.fit_home_log_height)
+
+    def fit_home_log_height(self):
+        """Fill the existing lower Home space without enlarging scroll content."""
+        if not self.toggle_log.isChecked() or not self.log_panel.isVisible():
+            return
+        self.home_scroll.widget().layout().activate()
+        self.log_panel.setGeometry(self.home_fill.rect())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'log_panel') and self.log_panel.isVisible():
+            QTimer.singleShot(0, self.fit_home_log_height)
 
     def toggle_log_visibility(self, visible):
-        """Show log in a separate, non-modal window without resizing main UI."""
-        self.toggle_log.setText('Günlüğü gizle' if visible else 'Günlük')
+        """Use the free lower Home area; leave cards and progress dock separate."""
+        # The host must remain in the layout in both states. Only its toggle
+        # button changes visibility; the journal paints in the very same area.
+        self.toggle_log.setVisible(not visible)
+        # Keep the progress bar in the same panel as the journal when open.
+        # When closed, it returns to the small permanent status footer.
         if visible:
-            self.log_dialog.show()
-            self.log_dialog.raise_()
-            self.log_dialog.activateWindow()
+            self.progress_footer_layout.removeWidget(self.bar)
+            self.log_panel_layout.addWidget(self.bar, 0)
         else:
-            self.log_dialog.hide()
-
-    def log_dialog_closed(self):
-        if self.toggle_log.isChecked():
-            self.toggle_log.setChecked(False)
+            self.log_panel_layout.removeWidget(self.bar)
+            self.progress_footer_layout.insertWidget(0, self.bar)
+        self.bar.setVisible(bool(self.busy))
+        self.log_panel.setVisible(visible)
+        if visible:
+            self.log_panel.setGeometry(self.home_fill.rect())
+            self.log_panel.raise_()
+        self.home_scroll.widget().layout().activate()
+        if visible:
+            QTimer.singleShot(0, self.fit_home_log_height)
 
     def copy_log_text(self):
         text = self.log.toPlainText()
@@ -593,14 +739,413 @@ class Window(QMainWindow):
         self._theme = theme
         stylesheet = LIGHT_STYLE if theme == 'Açık' else STYLE
         self.setStyleSheet(stylesheet)
-        if hasattr(self, 'log_dialog'):
-            self.log_dialog.setStyleSheet(stylesheet)
         if self.settings:
             self.settings.setValue('ui/theme', theme)
 
-    def build_settings_tab(self):
+    def build_media_tab(self):
+        """Additional opt-in tasks, driven by the existing queue and cancel button."""
         page = QWidget()
         outer = QVBoxLayout(page)
+        outer.setContentsMargins(22, 16, 22, 12)
+        outer.setSpacing(10)
+        outer.setAlignment(Qt.AlignTop)
+        heading = QLabel('Video ve ses işlemleri')
+        heading.setObjectName('settingsHeading')
+        outer.addWidget(heading)
+        note = QLabel('Yalnızca kuyruğa eklenir; siz İş kuyruğu sekmesinde Başlat demeden işlem yapılmaz. Kaynak dosya korunur.')
+        note.setWordWrap(True)
+        note.setObjectName('muted')
+        outer.addWidget(note)
+        source_row = QHBoxLayout()
+        self.media_task_source = QLineEdit()
+        self.media_task_source.setPlaceholderText('Video veya ses dosyasını seçin ya da sürükleyin…')
+        self.media_task_source.setAcceptDrops(False)
+        source_row.addWidget(self.media_task_source, 1)
+        choose = QPushButton('Dosya seç')
+        choose.clicked.connect(self.choose_media_task_source)
+        source_row.addWidget(choose)
+        outer.addLayout(source_row)
+        self.media_task_suggestions = QLabel('Bir kaynak seçildiğinde uygun işlem önerileri gösterilir.')
+        self.media_task_suggestions.setObjectName('muted')
+        self.media_task_suggestions.setWordWrap(True)
+        outer.addWidget(self.media_task_suggestions)
+        self.media_task_kind = SoftComboBox()
+        for title, kind in (
+                ('Video dönüştür', 'convert_video'),
+                ('Kapsayıcı değiştir (remux)', 'remux'),
+                ('Ses çıkar', 'extract_audio'),
+                ('Ses dosyasını dönüştür', 'convert_audio'),
+                ('Videodan sesi kaldır', 'remove_audio'),
+                ('Otomatik altyazı (yerel Whisper)', 'transcribe')):
+            self.media_task_kind.addItem(title, kind)
+        self.media_task_kind.currentIndexChanged.connect(self.update_media_task_fields)
+        self.media_task_source.textChanged.connect(self.update_media_task_suggestions)
+        self.media_task_source.textChanged.connect(self.update_media_task_summary)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('İşlem'))
+        row.addWidget(self.media_task_kind, 1)
+        outer.addLayout(row)
+        codecs = QHBoxLayout()
+        self.media_task_container = SoftComboBox()
+        for x in ('mkv', 'mp4', 'mov', 'webm', 'avi'):
+            self.media_task_container.addItem(x.upper(), x)
+        self.media_task_container.currentIndexChanged.connect(self.update_media_task_fields)
+        self.media_task_codec = SoftComboBox()
+        for x, label in (('h264','H.264'),('hevc','H.265 / HEVC'),('av1','AV1'),('vp9','VP9')):
+            self.media_task_codec.addItem(label, x)
+        self.media_task_audio = SoftComboBox()
+        for x in ('mp3','aac','m4a','flac','wav','opus','ogg'):
+            self.media_task_audio.addItem(x.upper(),x)
+        self.media_task_audio.currentIndexChanged.connect(self.update_media_task_fields)
+        self.media_task_container_label = QLabel('Kapsayıcı')
+        codecs.addWidget(self.media_task_container_label)
+        codecs.addWidget(self.media_task_container, 1)
+        self.media_task_codec_label = QLabel('Video codec')
+        codecs.addWidget(self.media_task_codec_label)
+        codecs.addWidget(self.media_task_codec, 1)
+        self.media_task_audio_label = QLabel('Ses biçimi')
+        codecs.addWidget(self.media_task_audio_label)
+        codecs.addWidget(self.media_task_audio, 1)
+        self.media_task_format_row = QWidget()
+        self.media_task_format_row.setLayout(codecs)
+        outer.addWidget(self.media_task_format_row)
+        compression = QHBoxLayout()
+        self.media_task_compression = SoftComboBox()
+        for name, value in (('Mevcut kalite (CRF 23)', None),
+                            ('Hafif', 'hafif'), ('Dengeli', 'dengeli'),
+                            ('Güçlü', 'guclu'), ('Maksimum', 'maksimum')):
+            self.media_task_compression.addItem(name, value)
+        self.media_task_resolution = SoftComboBox()
+        for value in ('source', '1080p', '720p', '480p'):
+            self.media_task_resolution.addItem('Kaynak' if value == 'source' else value, value)
+        self.media_task_size = QSpinBox()
+        self.media_task_size.setRange(0, 1048576)
+        self.media_task_size.setSpecialValueText('Hedef yok')
+        self.media_task_size.setSuffix(' MiB')
+        self.media_task_size.setToolTip('Hedef dosya boyutu yaklaşık hesaplanır; kesin sonuç garanti değildir.')
+        compression.addWidget(QLabel('Sıkıştırma'))
+        compression.addWidget(self.media_task_compression, 1)
+        compression.addWidget(QLabel('Çözünürlük'))
+        compression.addWidget(self.media_task_resolution, 1)
+        compression.addWidget(QLabel('Hedef boyut'))
+        compression.addWidget(self.media_task_size, 1)
+        self.media_task_quality_row = QWidget()
+        self.media_task_quality_row.setLayout(compression)
+        outer.addWidget(self.media_task_quality_row)
+        audio_row = QHBoxLayout()
+        self.media_task_audio_bitrate = SoftComboBox()
+        for label, value in (('Varsayılan', None), ('128 kbps', 128), ('192 kbps', 192),
+                             ('256 kbps', 256), ('320 kbps', 320)):
+            self.media_task_audio_bitrate.addItem(label, value)
+        self.media_task_channels = SoftComboBox()
+        for label, value in (('Kaynak kanalları', None), ('Mono', 1), ('Stereo', 2)):
+            self.media_task_channels.addItem(label, value)
+        self.media_task_sample_rate = SoftComboBox()
+        for label, value in (('Kaynak örnekleme', None), ('44.1 kHz', 44100), ('48 kHz', 48000)):
+            self.media_task_sample_rate.addItem(label, value)
+        self.media_task_audio_stream = QSpinBox()
+        self.media_task_audio_stream.setRange(-1, 4095)
+        self.media_task_audio_stream.setSpecialValueText('İlk ses')
+        self.media_task_audio_stream.setValue(-1)
+        self.media_task_audio_stream.setToolTip('Seçilen ffprobe akış indeksi; -1 ilk ses akışıdır.')
+        for title, widget in (('Ses bit hızı', self.media_task_audio_bitrate),
+                              ('Kanallar', self.media_task_channels),
+                              ('Örnekleme', self.media_task_sample_rate),
+                              ('Akış', self.media_task_audio_stream)):
+            audio_row.addWidget(QLabel(title))
+            audio_row.addWidget(widget, 1)
+        self.media_task_audio_row = QWidget()
+        self.media_task_audio_row.setLayout(audio_row)
+        outer.addWidget(self.media_task_audio_row)
+        self.transcription_panel = QGroupBox('Yerel Whisper altyazısı')
+        transcription_layout = QVBoxLayout(self.transcription_panel)
+        model_row = QHBoxLayout()
+        self.media_task_model = QLineEdit()
+        self.media_task_model.setPlaceholderText('Yerel faster-whisper / CTranslate2 model klasörü…')
+        self.media_task_model.setToolTip('Model otomatik indirilmez. Önceden kurulmuş yerel model klasörünü seçin.')
+        pick_model = QPushButton('Model klasörü')
+        pick_model.clicked.connect(self.choose_transcription_model)
+        model_row.addWidget(self.media_task_model, 1)
+        model_row.addWidget(pick_model)
+        self.media_task_pick_model = pick_model
+        transcription_layout.addLayout(model_row)
+        subtitle_row = QHBoxLayout()
+        self.media_task_subformat = SoftComboBox()
+        for fmt in ('srt', 'vtt', 'txt'):
+            self.media_task_subformat.addItem(fmt.upper(), fmt)
+        self.media_task_subformat.currentIndexChanged.connect(self.suggest_media_task_target)
+        self.media_task_language = SoftComboBox()
+        for label, code in (('Otomatik', 'auto'), ('Türkçe', 'tr'), ('İngilizce', 'en'), ('Almanca', 'de'), ('Fransızca', 'fr'), ('İspanyolca', 'es'), ('İtalyanca', 'it'), ('Arapça', 'ar'), ('Rusça', 'ru'), ('Japonca', 'ja'), ('Korece', 'ko')):
+            self.media_task_language.addItem(label, code)
+        subtitle_row.addWidget(QLabel('Altyazı çıktısı'))
+        subtitle_row.addWidget(self.media_task_subformat, 1)
+        subtitle_row.addWidget(QLabel('Dil'))
+        subtitle_row.addWidget(self.media_task_language, 1)
+        transcription_layout.addLayout(subtitle_row)
+        outer.addWidget(self.transcription_panel)
+        self.media_task_target = QLineEdit()
+        self.media_task_target.setPlaceholderText('Çıktı dosyası yolu…')
+        outer.addWidget(self.media_task_target)
+        row = QHBoxLayout()
+        suggested = QPushButton('Hedef adını öner')
+        suggested.clicked.connect(self.suggest_media_task_target)
+        row.addWidget(suggested)
+        enqueue = QPushButton('Kuyruğa ekle')
+        enqueue.setObjectName('primary')
+        enqueue.clicked.connect(self.enqueue_media_task)
+        row.addWidget(enqueue)
+        save_profile = QPushButton('Profili kaydet')
+        save_profile.clicked.connect(self.save_media_profile)
+        row.addWidget(save_profile)
+        load_profile = QPushButton('Profili yükle')
+        load_profile.clicked.connect(self.load_media_profile)
+        row.addWidget(load_profile)
+        outer.addLayout(row)
+        warning = QLabel('Kaynak korunur, işlem yalnızca kuyruktan başlatılır. Whisper modeli otomatik indirilmez; uyumsuz akışlar sessizce atılmaz.')
+        warning.setObjectName('muted')
+        warning.setWordWrap(True)
+        outer.addWidget(warning)
+        self.media_task_summary_card = QFrame()
+        self.media_task_summary_card.setObjectName('mediaTaskSummary')
+        summary_layout = QVBoxLayout(self.media_task_summary_card)
+        summary_layout.setContentsMargins(14, 12, 14, 12)
+        summary_layout.setSpacing(7)
+        summary_title = QLabel('İŞLEM ÖZETİ')
+        summary_title.setObjectName('eyebrow')
+        summary_layout.addWidget(summary_title)
+        self.media_task_summary_source = QLabel('Kaynak: Henüz dosya seçilmedi')
+        self.media_task_summary_source.setWordWrap(True)
+        summary_layout.addWidget(self.media_task_summary_source)
+        self.media_task_summary_operation = QLabel('İşlem: Video dönüştür')
+        self.media_task_summary_operation.setWordWrap(True)
+        summary_layout.addWidget(self.media_task_summary_operation)
+        self.media_task_summary_target = QLabel('Çıktı: Henüz belirlenmedi')
+        self.media_task_summary_target.setWordWrap(True)
+        self.media_task_summary_target.setObjectName('muted')
+        summary_layout.addWidget(self.media_task_summary_target)
+        outer.addWidget(self.media_task_summary_card)
+        self.media_task_target.textChanged.connect(self.update_media_task_summary)
+        for control in (self.media_task_codec, self.media_task_compression,
+                        self.media_task_resolution, self.media_task_size,
+                        self.media_task_audio_bitrate, self.media_task_channels):
+            if isinstance(control, QSpinBox):
+                control.valueChanged.connect(self.update_media_task_summary)
+            else:
+                control.currentIndexChanged.connect(self.update_media_task_summary)
+        outer.addStretch()
+        # Home is inserted at index 0 later: insert here at 1 -> final index 2.
+        self.advanced.insertTab(1, page, 'Medya işlemleri')
+        self.update_media_task_fields()
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        supported = {'.mkv', '.mp4', '.mov', '.webm', '.avi', '.mp3', '.aac',
+                     '.m4a', '.flac', '.wav', '.opus', '.ogg'}
+        source = next((p for p in paths if p.is_file() and p.suffix.lower() in supported), None)
+        if source is None:
+            event.ignore()
+            return
+        self.advanced.setCurrentIndex(next(i for i in range(self.advanced.count())
+                                            if self.advanced.tabText(i) == 'Medya işlemleri'))
+        self.media_task_source.setText(str(source))
+        self.suggest_media_task_target()
+        event.acceptProposedAction()
+
+    def update_media_task_suggestions(self):
+        suffix = Path(self.media_task_source.text()).suffix.lower()
+        if suffix in ('.mp3', '.aac', '.m4a', '.flac', '.wav', '.opus', '.ogg'):
+            message = 'Ses kaynağı: ses dönüştürme ve konuşmayı yazıya dökme kullanılabilir.'
+            # Suggest an applicable task; never start or enqueue automatically.
+            index = self.media_task_kind.findData('convert_audio')
+            if index >= 0 and self.media_task_kind.currentData() not in ('convert_audio', 'transcribe'):
+                self.media_task_kind.setCurrentIndex(index)
+        elif suffix in ('.mkv', '.mp4', '.mov', '.webm', '.avi'):
+            message = 'Video kaynağı: dönüştürme, remux, ses çıkarma, sesi kaldırma ve altyazı önerilir.'
+        else:
+            message = 'Desteklenen video veya ses dosyasını seçin.'
+        self.media_task_suggestions.setText(message)
+
+    def save_media_profile(self):
+        try:
+            if not self.media_task_source.text().strip():
+                raise ValueError('Önce profil seçeneklerini ve kaynak türünü belirleyin.')
+            task = self.create_media_task(validate_paths=False)
+            name = self.media_task_kind.currentText()
+            path, _ = QFileDialog.getSaveFileName(self, 'Medya profili kaydet', '', 'JSON (*.json)')
+            if path:
+                save_media_preset(path, name, task)
+                self.message('Medya profili kaydedildi.')
+        except (ValueError, OSError) as exc:
+            self.failed(str(exc))
+
+    def load_media_profile(self):
+        try:
+            path, _ = QFileDialog.getOpenFileName(self, 'Medya profili yükle', '', 'JSON (*.json)')
+            if not path:
+                return
+            name, options = load_media_preset(path)
+            mapping = {
+                'kind': self.media_task_kind,
+                'container': self.media_task_container,
+                'video_codec': self.media_task_codec,
+                'audio_format': self.media_task_audio,
+                'compression': self.media_task_compression,
+                'resolution': self.media_task_resolution,
+                'audio_bitrate_kbps': self.media_task_audio_bitrate,
+                'audio_channels': self.media_task_channels,
+                'audio_sample_rate': self.media_task_sample_rate,
+                'language': self.media_task_language,
+                'subtitle_format': self.media_task_subformat,
+            }
+            for key, widget in mapping.items():
+                index = widget.findData(options[key])
+                if index < 0:
+                    raise ValueError('Profildeki seçenek uygulamada bulunamadı: ' + key)
+                widget.setCurrentIndex(index)
+            self.media_task_size.setValue(options['target_mib'] or 0)
+            self.media_task_audio_stream.setValue(options['audio_stream'] if options['audio_stream'] is not None else -1)
+            self.message('Medya profili yüklendi: ' + name)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            self.failed(str(exc))
+
+    def choose_transcription_model(self):
+        path = QFileDialog.getExistingDirectory(self, 'Yerel Whisper model klasörü seç')
+        if path:
+            self.media_task_model.setText(path)
+
+    def choose_media_task_source(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Video veya ses seç', '', 'Medya dosyaları (*.mkv *.mp4 *.mov *.webm *.avi *.mp3 *.aac *.m4a *.flac *.wav *.opus *.ogg);;Tüm dosyalar (*)')
+        if path:
+            self.media_task_source.setText(path)
+            self.suggest_media_task_target()
+
+    def update_media_task_fields(self, *args):
+        """Show only controls relevant to the chosen operation; never discard choices."""
+        kind = self.media_task_kind.currentData()
+        audio = kind in ('convert_audio', 'extract_audio')
+        video = kind == 'convert_video'
+        container = kind in ('convert_video', 'remux', 'remove_audio')
+        self.media_task_format_row.setVisible(not (kind == 'transcribe'))
+        for widget in (self.media_task_container_label, self.media_task_container):
+            widget.setVisible(container)
+        for widget in (self.media_task_codec_label, self.media_task_codec):
+            widget.setVisible(video)
+        for widget in (self.media_task_audio_label, self.media_task_audio):
+            widget.setVisible(audio)
+        self.media_task_quality_row.setVisible(video)
+        self.media_task_audio_row.setVisible(audio)
+        self.transcription_panel.setVisible(kind == 'transcribe')
+        self.update_media_task_summary()
+        # User-entered paths and previously selected options are never reset.
+
+    def update_media_task_summary(self, *args):
+        """Lightweight UI summary; no FFprobe or FFmpeg run when choosing a file."""
+        if not hasattr(self, 'media_task_summary_source'):
+            return
+        path_text = self.media_task_source.text().strip()
+        if not path_text:
+            source_line = 'Kaynak: Henüz dosya seçilmedi'
+        else:
+            source = Path(path_text)
+            source_line = 'Kaynak: ' + source.name
+            try:
+                if source.is_file():
+                    count = source.stat().st_size
+                    source_line += f'  ·  {count / (1024 * 1024):.1f} MiB  ·  {source.suffix.lower() or "uzantısız"}'
+                else:
+                    source_line += '  ·  Dosya bulunamadı'
+            except OSError:
+                source_line += '  ·  Dosya bilgisi okunamadı'
+        self.media_task_summary_source.setText(source_line)
+        kind = self.media_task_kind.currentData()
+        details = self.media_task_kind.currentText()
+        if kind == 'convert_video':
+            details += ('  ·  ' + self.media_task_codec.currentText() +
+                        '  ·  ' + self.media_task_container.currentText() +
+                        '  ·  ' + self.media_task_compression.currentText() +
+                        '  ·  ' + self.media_task_resolution.currentText())
+            if self.media_task_size.value():
+                details += f'  ·  Hedef yaklaşık {self.media_task_size.value()} MiB'
+        elif kind in ('remux', 'remove_audio'):
+            details += '  ·  ' + self.media_task_container.currentText()
+        elif kind in ('convert_audio', 'extract_audio'):
+            details += '  ·  ' + self.media_task_audio.currentText()
+            if self.media_task_audio_bitrate.currentData():
+                details += '  ·  ' + self.media_task_audio_bitrate.currentText()
+        elif kind == 'transcribe':
+            details += '  ·  ' + self.media_task_subformat.currentText()
+        self.media_task_summary_operation.setText('İşlem: ' + details)
+        target = self.media_task_target.text().strip() if hasattr(self, 'media_task_target') else ''
+        self.media_task_summary_target.setText('Çıktı: ' + (target or 'Henüz belirlenmedi'))
+
+    def suggest_media_task_target(self):
+        source = Path(self.media_task_source.text().strip())
+        if not self.media_task_source.text().strip():
+            return
+        kind = self.media_task_kind.currentData()
+        suffix = (self.media_task_subformat.currentData() if kind == 'transcribe' else
+                  self.media_task_audio.currentData() if kind in ('extract_audio', 'convert_audio') else
+                  self.media_task_container.currentData())
+        target = source.with_name(source.stem + '.' + kind + '.' + suffix)
+        reserved = [e['job'].output for e in self.queued if isinstance(e['job'], MediaTask)]
+        target = suggest_available_output(target, reserved)
+        self.media_task_target.setText(str(target))
+
+    def create_media_task(self, validate_paths=True):
+        source = Path(self.media_task_source.text().strip() or 'source')
+        output = Path(self.media_task_target.text().strip() or 'output.' + (self.media_task_audio.currentData() or 'mp3'))
+        if validate_paths and (not self.media_task_source.text().strip() or not source.is_file()):
+            raise ValueError('Önce geçerli bir kaynak dosya seçin.')
+        return MediaTask(source, output, self.media_task_kind.currentData(),
+            container=self.media_task_container.currentData(), video_codec=self.media_task_codec.currentData(),
+            audio_format=self.media_task_audio.currentData(),
+            audio_stream=(self.media_task_audio_stream.value() if self.media_task_audio_stream.value() >= 0 else None) if self.media_task_kind.currentData() in ('convert_audio', 'extract_audio') else None,
+            audio_bitrate_kbps=self.media_task_audio_bitrate.currentData() if self.media_task_kind.currentData() in ('convert_audio', 'extract_audio') else None,
+            audio_channels=self.media_task_channels.currentData() if self.media_task_kind.currentData() in ('convert_audio', 'extract_audio') else None,
+            audio_sample_rate=self.media_task_sample_rate.currentData() if self.media_task_kind.currentData() in ('convert_audio', 'extract_audio') else None,
+            compression=self.media_task_compression.currentData() if self.media_task_kind.currentData() == 'convert_video' else None,
+            resolution=self.media_task_resolution.currentData() if self.media_task_kind.currentData() == 'convert_video' else 'source',
+            target_mib=(self.media_task_size.value() or None) if self.media_task_kind.currentData() == 'convert_video' else None,
+            model_dir=(self.media_task_model.text().strip() or None) if self.media_task_kind.currentData() == 'transcribe' else None,
+            language=self.media_task_language.currentData(),
+            subtitle_format=self.media_task_subformat.currentData())
+
+    def enqueue_media_task(self):
+        try:
+            source = Path(self.media_task_source.text().strip())
+            output = Path(self.media_task_target.text().strip())
+            if not self.media_task_source.text().strip() or not source.is_file():
+                raise ValueError('Önce geçerli bir kaynak dosya seçin.')
+            if not self.media_task_target.text().strip():
+                raise ValueError('Önce hedef dosya adını belirleyin.')
+            if source.resolve() == output.resolve():
+                raise ValueError('Kaynak dosyanın üzerine yazılamaz.')
+            if output.exists():
+                raise FileExistsError('Hedef dosya zaten mevcut.')
+            task = self.create_media_task()
+            if any(str(e['job'].output.resolve()).casefold() == str(task.output.resolve()).casefold() for e in self.queued if isinstance(e['job'], MediaTask)):
+                raise ValueError('Bu hedef çıktı zaten kuyrukta.')
+            self.queued.append({'job': task, 'status': 'pending'})
+            self.refresh_queue()
+            self.set_busy(self.busy)
+            self.message('Medya görevi kuyruğa eklendi; kendiliğinden başlamaz: ' + task.kind)
+            self.advanced.setCurrentIndex(next(i for i in range(self.advanced.count()) if self.advanced.tabText(i) == 'İş kuyruğu'))
+        except (ValueError, OSError, TypeError) as exc:
+            self.failed(str(exc))
+
+    def build_settings_tab(self):
+        page = QScrollArea()
+        page.setWidgetResizable(True)
+        page.setFrameShape(QScrollArea.NoFrame)
+        container = QWidget()
+        page.setWidget(container)
+        outer = QVBoxLayout(container)
         outer.setContentsMargins(22, 16, 22, 12)
         outer.setSpacing(10)
         outer.setAlignment(Qt.AlignTop)
@@ -656,10 +1201,185 @@ class Window(QMainWindow):
         updates_form.addWidget(version_info)
         outer.addWidget(updates)
 
+        maintenance = QGroupBox('BİLEŞENLER VE BAKIM')
+        maintenance_layout = QVBoxLayout(maintenance)
+        maintenance_layout.setSpacing(7)
+        self.component_summary = QLabel('Bileşenler kontrol ediliyor…')
+        self.component_summary.setObjectName('muted')
+        self.component_summary.setWordWrap(True)
+        maintenance_layout.addWidget(self.component_summary)
+
+        controls = QHBoxLayout()
+        self.component_scan_button = QPushButton('Yeniden tara')
+        self.component_scan_button.clicked.connect(self.scan_components)
+        self.component_updates_button = QPushButton('Sürümleri kontrol et')
+        self.component_updates_button.clicked.connect(self.check_component_updates)
+        self.component_details_button = QPushButton('Ayrıntılar ve bakım seçenekleri ▾')
+        self.component_details_button.setCheckable(True)
+        self.component_details_button.toggled.connect(self.toggle_component_details)
+        controls.addWidget(self.component_scan_button)
+        controls.addWidget(self.component_updates_button)
+        controls.addStretch()
+        controls.addWidget(self.component_details_button)
+        maintenance_layout.addLayout(controls)
+
+        # Technical output and installation actions are intentionally collapsed.
+        # No installation is triggered by scanning, checking or expanding details.
+        self.component_details = QWidget(maintenance)
+        detail_layout = QVBoxLayout(self.component_details)
+        detail_layout.setContentsMargins(0, 3, 0, 0)
+        detail_layout.setSpacing(7)
+        self.component_status = QTextEdit()
+        self.component_status.setReadOnly(True)
+        self.component_status.setMinimumHeight(92)
+        self.component_status.setMaximumHeight(135)
+        self.component_status.setPlaceholderText('Tarama ayrıntıları burada gösterilir.')
+        detail_layout.addWidget(self.component_status)
+
+        install_row = QHBoxLayout()
+        self.component_choice = SoftComboBox()
+        self.component_choice.addItem('Bileşen seçin…', None)
+        self.component_choice.addItem('FFmpeg (sistem)', 'ffmpeg')
+        self.component_choice.addItem('Python 3.12 (sistem)', 'python')
+        self.component_choice.addItem('PySide6 (test ortamı)', 'pyside6')
+        self.component_choice.addItem('Whisper (isteğe bağlı)', 'whisper')
+        self.component_choice.addItem('Kriptografi (test ortamı)', 'cryptography')
+        self.component_install_button = QPushButton('Kur / Güncelle')
+        self.component_install_button.setEnabled(False)
+        self.component_choice.currentIndexChanged.connect(
+            lambda _: self.component_install_button.setEnabled(
+                self.component_choice.currentData() is not None and not self._component_in_progress()))
+        self.component_install_button.clicked.connect(
+            lambda: self.install_requested_component(self.component_choice.currentData()))
+        install_row.addWidget(self.component_choice, 1)
+        install_row.addWidget(self.component_install_button)
+        detail_layout.addLayout(install_row)
+        detail_note = QLabel('Kurulum yalnızca açık onayla yapılır. Paket içindeki bileşenler PackPilot ile güncellenir.')
+        detail_note.setObjectName('muted')
+        detail_note.setWordWrap(True)
+        detail_layout.addWidget(detail_note)
+        help_button = QPushButton('Kurulum ve kullanım yardımı')
+        help_button.clicked.connect(self.help)
+        detail_layout.addWidget(help_button, 0, Qt.AlignLeft)
+        self.component_details.setVisible(False)
+        maintenance_layout.addWidget(self.component_details)
+        outer.addWidget(maintenance)
+        self.component_worker = None
+        self.component_install_worker = None
+        QTimer.singleShot(0, self.scan_components)
+
         restore = QPushButton('Görünüm tercihlerini sıfırla')
         restore.clicked.connect(self.reset_visual_preferences)
         outer.addWidget(restore, 0, Qt.AlignLeft)
         self.advanced.addTab(page, 'Ayarlar')
+
+    def toggle_component_details(self, shown):
+        self.component_details.setVisible(bool(shown))
+        self.component_details_button.setText(
+            'Ayrıntıları gizle ▴' if shown else 'Ayrıntılar ve bakım seçenekleri ▾')
+
+    def _component_in_progress(self):
+        return bool((self.component_worker and self.component_worker.isRunning()) or
+                    (self.component_install_worker and self.component_install_worker.isRunning()))
+
+    def _component_controls(self, enabled):
+        self.component_scan_button.setEnabled(enabled)
+        self.component_updates_button.setEnabled(enabled)
+        self.component_install_button.setEnabled(
+            enabled and self.component_choice.currentData() is not None)
+
+    def _component_job(self, task, started_message, on_success):
+        if self._component_in_progress():
+            return
+        self._component_controls(False)
+        self.component_summary.setText(started_message)
+        self.component_status.setPlainText(started_message)
+        worker = Worker(lambda progress: task(), self)
+        self.component_worker = worker
+        worker.success.connect(on_success)
+        worker.failure.connect(lambda error: self._component_job_failed(error))
+        worker.finished.connect(lambda: self._component_controls(True))
+        worker.start()
+
+    def _component_job_failed(self, error):
+        self.component_summary.setText('Kontrol başarısız. Ayrıntıları açarak nedeni görebilirsiniz.')
+        self.component_status.setPlainText('İşlem başarısız: ' + error)
+
+    def scan_components(self):
+        from .component_maintenance import inventory
+        folder = getattr(self, 'folder', '')
+        self._component_job(lambda: inventory(folder), 'Bileşenler kontrol ediliyor…',
+                            self.show_component_scan)
+
+    def show_component_scan(self, report):
+        lowered = report.casefold()
+        essentials_ok = ('ffmpeg / ffprobe: eksik' not in lowered and
+                         'ffmpeg.exe:' in lowered and 'ffprobe.exe:' in lowered)
+        whisper_missing = 'faster-whisper (isteğe bağlı): kurulu değil' in lowered
+        if essentials_ok:
+            summary = 'Temel medya araçları hazır: FFmpeg ve FFprobe bulundu.'
+        else:
+            summary = 'Temel medya araçları eksik veya denetlenemedi; ayrıntıları inceleyin.'
+        if whisper_missing:
+            summary += '  ·  Whisper isteğe bağlı (kurulu değil).'
+        else:
+            summary += '  ·  Whisper durumu ayrıntılarda.'
+        self.component_summary.setText(summary)
+        lines = [report]
+        if not self.hardware_busy:
+            lines.append('\nGPU kodlayıcıları (uygulamanın gerçek kısa testi):')
+            for name, item in self.gpu_capabilities.items():
+                state = 'Kullanılabilir' if item.available else 'Kullanılamıyor'
+                lines.append(f'{name}: {state} — {item.reason}')
+        else:
+            lines.append('\nGPU testi devam ediyor; tamamlanınca yeniden tarayın.')
+        self.component_status.setPlainText('\n'.join(lines))
+
+    def check_component_updates(self):
+        from .component_maintenance import check_available_updates
+        self._component_job(check_available_updates, 'Sürüm bilgileri kontrol ediliyor…',
+                            self._component_updates_ready)
+
+    def _component_updates_ready(self, report):
+        self.component_summary.setText('Sürüm kontrolü tamamlandı. Sonuçlar için ayrıntıları açın.')
+        self.component_status.setPlainText(report)
+
+    def install_requested_component(self, component):
+        from .component_maintenance import install_component
+        names = {'ffmpeg': 'Sistem FFmpeg (winget: Gyan.FFmpeg)',
+                 'python': 'Python 3.12 (winget: Python.Python.3.12)',
+                 'pyside6': 'PySide6 (yalnız mevcut venv)',
+                 'whisper': 'faster-whisper (yalnız mevcut venv; MODEL İNDİRİLMEZ)',
+                 'cryptography': 'cryptography imza denetimi (yalnız mevcut venv)'}
+        if component not in names:
+            return
+        if getattr(self, 'busy', False) or self._component_in_progress():
+            self.message('İşlem sürerken bileşen kurulumu başlatılamaz.')
+            return
+        details = (f'{names[component]} kurulsun veya güncellensin mi?\n\n'
+                   'İndirme ağ bağlantısı ve paket yöneticisi gerektirir; yönetici izni istenebilir.\n'
+                   'Paketli FFmpeg/FFprobe ve kurulu Video Rip Studio değiştirilmez.\n'
+                   'Whisper modelleri ayrıca kullanıcı tarafından seçilmelidir.')
+        if QMessageBox.question(self, 'Bileşen kurulumu onayı', details,
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._component_controls(False)
+        self.component_summary.setText('Seçilen bileşen için onaylı kurulum yürütülüyor…')
+        self.component_status.setPlainText(names[component] + ' için yükleme başlatıldı…')
+        worker = Worker(lambda progress: install_component(component), self)
+        self.component_install_worker = worker
+        worker.success.connect(self._component_install_success)
+        worker.failure.connect(lambda error: self._component_job_failed('Kurulum: ' + error))
+        worker.finished.connect(self._component_install_finished)
+        worker.start()
+
+    def _component_install_success(self, result):
+        self.component_summary.setText('Bakım işlemi tamamlandı. Durumu doğrulamak için Yeniden tara seçin.')
+        self.component_status.setPlainText(result)
+
+    def _component_install_finished(self):
+        self._component_controls(True)
+        self.message('Bileşen bakım işlemi bitti. Durumu görmek için Yeniden tara seçin.')
 
     def apply_window_preset(self, index):
         size = self.window_preset.itemData(index)
@@ -899,7 +1619,8 @@ class Window(QMainWindow):
             self.queued.extend({'job':job,'status':'pending'} for job in added)
             self.refresh_queue()
             self.set_busy(self.busy)
-            self.advanced.setCurrentIndex(2)  # İş kuyruğu
+            self.advanced.setCurrentIndex(next(i for i in range(self.advanced.count())
+                                                    if self.advanced.tabText(i) == 'İş kuyruğu'))
             self.message(f'{len(added)} iş kuyruğa eklendi. Çalıştırmak için Kuyruğu başlat seçin.')
         except (OSError, ValueError, TypeError, KeyError) as exc:
             self.message('Geçmiş geri yüklenemedi: ' + str(exc))
@@ -1055,7 +1776,9 @@ class Window(QMainWindow):
         labels={'pending':'Bekliyor','completed':'Tamamlandı','failed':'Hata','cancelled':'İptal'}
         for entry in self.queued:
             job=entry['job']
-            self.queue_list.addItem(f"{labels.get(entry['status'],entry['status'])} • {job.source.name} • {job.profile.encoder}/{job.profile.preset} • {job.quality}")
+            summary = (f'{job.kind} / {job.container if job.kind not in ("extract_audio", "convert_audio") else job.audio_format}'
+                       if isinstance(job, MediaTask) else f'{job.profile.encoder}/{job.profile.preset} • {job.quality}')
+            self.queue_list.addItem(f"{labels.get(entry['status'],entry['status'])} • {job.source.name} • {summary}")
         pending = sum(entry['status'] == 'pending' for entry in self.queued)
         self.queue_summary.setText(f'{len(self.queued)} iş · {pending} bekliyor · İşler kullanıcı başlatmadan çalışmaz')
         self.queue_empty.setVisible(not self.queued)
@@ -1095,7 +1818,8 @@ class Window(QMainWindow):
         jobs=[entry['job'] for entry in self.queued if entry['status']=='pending']
         if not jobs or self.busy or self.hardware_busy:
             return
-        runner=QueueRunner(self.tuning)
+        tools = self.tools or find_tools(self.folder)
+        runner=QueueRunner(self.tuning, *tools)
         self.encoder=runner
         stop=self.queue_stop_error.isChecked()
         self.launch(lambda progress:runner.run(jobs,progress,stop),self.queue_done)
@@ -1245,6 +1969,10 @@ class Window(QMainWindow):
 
     def set_busy(self, busy):
         self.busy = busy
+        # No idle 0% bar: show it only for an executing task.
+        self.bar.setVisible(bool(busy))
+        if hasattr(self, 'log_panel') and self.log_panel.isVisible():
+            QTimer.singleShot(0, self.fit_home_log_height)
         for w in (self.add, self.profile, self.crf, self.start, self.length,
                   self.output, self.browse_output, self.auto_profile, self.engine):
             w.setEnabled(not busy)
@@ -1453,6 +2181,11 @@ class Window(QMainWindow):
             'Ayarları JSON olarak kaydedip yükleyebilirsiniz. Ses / filtreler sekmesi isteğe bağlıdır. Kuyruk işleri ayarlarıyla sırayla çalışır; karşılaştırma aynı kesitte süre ve boyut raporu üretir. Filtreler varsayılan kapalıdır. Ayrıntılar: KULLANIM.md.')
 
     def closeEvent(self, event):
+        if ((getattr(self, 'component_worker', None) and self.component_worker.isRunning()) or
+                (getattr(self, 'component_install_worker', None) and self.component_install_worker.isRunning())):
+            self.status.setText('Bileşen bakımı sürüyor; tamamlandığında kapatabilirsiniz.')
+            event.ignore()
+            return
         if self.update_worker and self.update_worker.isRunning():
             self.close_pending = True
             event.ignore()

@@ -2,6 +2,11 @@ name: Video Rip Studio - Windows build (manual)
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Application version (e.g. 0.3.1)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -15,55 +20,24 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - name: Checkout private repository
+      - name: Checkout source from the selected commit
         uses: actions/checkout@v4
-      - name: Extract reviewed source archive
-        shell: pwsh
-        run: |
-          $zip = 'VideoRipStudio_v0.3.1_Merkezi_Guncelleme_Kaynak.zip'
-          if (-not (Test-Path $zip)) { throw "Missing source ZIP: $zip" }
-          New-Item -ItemType Directory -Force workspace | Out-Null
-          Expand-Archive -Path $zip -DestinationPath workspace -Force
-          foreach ($required in @('tools/build.ps1','installer/VideoRipStudio.iss','VideoRipStudio.spec','requirements.txt','run_studio.py')) {
-            if (-not (Test-Path (Join-Path workspace $required))) { throw "Missing source file: $required" }
-          }
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install Python dependencies
+      - name: Build tested application (no installer)
         shell: pwsh
-        working-directory: workspace
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          if ($LASTEXITCODE -ne 0) { throw 'Python dependencies failed' }
-      - name: Test and bundle application
-        shell: pwsh
-        working-directory: workspace
         env:
           QT_QPA_PLATFORM: offscreen
+          BUILD_VERSION: ${{ inputs.version }}
         run: |
-          & ./tools/build.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Build script failed' }
-      - name: Build Windows installer
-        shell: pwsh
-        working-directory: workspace
-        run: |
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $iscc)) { throw 'Inno Setup 6 missing' }
-          & $iscc 'installer\VideoRipStudio.iss'
-          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
-          $files = @(Get-ChildItem 'release\VideoRipStudio-Setup-*.exe' -ErrorAction SilentlyContinue)
-          if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
-          $file = $files[0]
-          $sha = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$sha  $($file.Name)" | Set-Content -Encoding ascii 'release\SHA256SUMS.txt'
+          ./build-windows.ps1 -Version $env:BUILD_VERSION
       - name: Upload private build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: VideoRipStudio-Windows-installer
+          name: VideoRipStudio-Windows-dist
           path: |
-            workspace/release/*.exe
-            workspace/release/SHA256SUMS.txt
+            dist/**
+            windows-build.json
           if-no-files-found: error

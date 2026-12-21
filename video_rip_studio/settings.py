@@ -85,3 +85,53 @@ def load_preset(path):
         raise ValueError('Geçersiz otomatik profil değeri.')
     options=ProcessingOptions(**data.get('processing',{}))
     return profile,quality,options,data.get('automatic_cpu',False)
+
+
+# The old v1 HEVC preset format remains untouched. These are separate *media*
+# presets, validated using the same MediaTask constructor as queue entries.
+MEDIA_PROFILE_FIELDS = (
+    'kind', 'container', 'video_codec', 'audio_format', 'audio_stream',
+    'audio_bitrate_kbps', 'audio_channels', 'audio_sample_rate', 'crf',
+    'compression', 'target_mib', 'resolution', 'language', 'subtitle_format',
+)
+
+
+def save_media_preset(path, name: str, task):
+    from .media_tasks import MediaTask
+    if not isinstance(task, MediaTask):
+        raise ValueError('Medya profili görevi bekleniyor.')
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or any(ord(x) < 32 for x in name):
+        raise ValueError('Geçersiz profil adı.')
+    # Never store a source filename, output path, model path or private digest.
+    data = {'schema_version': 1, 'type': 'media_profile', 'name': name.strip(),
+            'options': {key: getattr(task, key) for key in MEDIA_PROFILE_FIELDS}}
+    output = Path(path)
+    if output.exists():
+        raise FileExistsError('Profil dosyası zaten var; üzerine yazılmaz.')
+    with output.open('x', encoding='utf-8') as stream:
+        json.dump(data, stream, indent=2, ensure_ascii=False)
+    return output
+
+
+def load_media_preset(path, capabilities=None):
+    from .media_tasks import MediaTask
+    source = Path(path)
+    if source.stat().st_size > 65536:
+        raise ValueError('Profil dosyası çok büyük.')
+    data = json.loads(source.read_text(encoding='utf-8-sig'))
+    if not isinstance(data, dict) or data.get('schema_version') != 1 or data.get('type') != 'media_profile':
+        raise ValueError('Desteklenmeyen medya profili.')
+    name, options = data.get('name'), data.get('options')
+    if (not isinstance(name, str) or not 1 <= len(name) <= 80 or
+            not isinstance(options, dict) or set(options) != set(MEDIA_PROFILE_FIELDS)):
+        raise ValueError('Geçersiz medya profili alanları.')
+    # Local model is selected at use time, never persisted in a shared profile.
+    if options['kind'] == 'transcribe':
+        raise ValueError('Whisper modeli seçimi gerektiren görevler profil olarak kaydedilemez.')
+    task = MediaTask(Path('source'), Path('dest'), **options)
+    if capabilities and task.kind == 'convert_video':
+        # A preset may never silently downgrade an unavailable encoder.
+        codec = capabilities.get(task.video_codec)
+        if codec is not None and not codec.available:
+            raise ValueError('Bu profilin gerektirdiği kodlayıcı kullanılamıyor: ' + codec.reason)
+    return name, {key: getattr(task, key) for key in MEDIA_PROFILE_FIELDS}

@@ -25,7 +25,7 @@ def read_history_report(path):
     if not path.is_file() or path.is_symlink() or path.stat().st_size > MAX_REPORT_BYTES:
         raise ValueError('Geçersiz veya çok büyük kuyruk raporu.')
     data = json.loads(path.read_text(encoding='utf-8-sig'))
-    if not isinstance(data, dict) or data.get('schema_version') != 1:
+    if not isinstance(data, dict) or data.get('schema_version') not in (1, 2):
         raise ValueError('Desteklenmeyen kuyruk raporu.')
     jobs = data.get('jobs')
     if not isinstance(jobs, list) or not 1 <= len(jobs) <= MAX_JOBS:

@@ -1,0 +1,3 @@
+# Optional. Install only after the user's explicit decision.
+# For the first release, no Whisper models ship with the application.
+faster-whisper>=1.1,<2

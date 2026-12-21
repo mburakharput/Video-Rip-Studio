@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from .core import Encoder, Cancelled, probe
+from .media_tasks import MediaTask, MediaTaskRunner, classify_media_error
 from .settings import ProcessingOptions
 from .profiles import Profile, PROFILES, GPU_PROFILE
 
@@ -25,8 +26,10 @@ class Job:
     id: str = field(default_factory=lambda:uuid.uuid4().hex)
 
 class QueueRunner:
-    def __init__(self,tuning):
+    def __init__(self,tuning,ffmpeg='ffmpeg',ffprobe='ffprobe'):
         self.tuning=tuning
+        self.ffmpeg=ffmpeg
+        self.ffprobe=ffprobe
         self.cancelled=threading.Event()
         self.lock=threading.Lock()
         self.current=None
@@ -40,19 +43,38 @@ class QueueRunner:
     def run(self,jobs,progress=lambda *a:None,stop_on_error=False):
         if not jobs:
             raise ValueError('Kuyruk boş.')
-        folder=Path(jobs[0].output)
+        if not all(isinstance(j, (Job, MediaTask)) for j in jobs):
+            raise ValueError('Bilinmeyen görev türü.')
+        media_mode = any(isinstance(j, MediaTask) for j in jobs)
+        folder=Path(jobs[0].output).parent if isinstance(jobs[0], MediaTask) else Path(jobs[0].output)
         folder.mkdir(parents=True,exist_ok=True)
         report=folder/('kuyruk-'+uuid.uuid4().hex[:12]+'.json')
-        records=[{'id':j.id,'source':str(j.source),'status':'pending',
-                  'encoder':j.profile.encoder,'preset':j.profile.preset,'quality':j.quality,
-                  'output_dir':str(j.output),
-                  'processing':asdict(j.options),'start':j.start,'length':j.length} for j in jobs]
+        records = []
+        for j in jobs:
+            if isinstance(j, MediaTask):
+                records.append(dict(id=j.id, source=str(j.source), output=str(j.output),
+                                    kind=j.kind, container=j.container,
+                                    video_codec=j.video_codec, audio_format=j.audio_format,
+                                    audio_stream=j.audio_stream, crf=j.crf,
+                                    audio_bitrate_kbps=j.audio_bitrate_kbps,
+                                    audio_channels=j.audio_channels, audio_sample_rate=j.audio_sample_rate,
+                                    compression=j.compression, target_mib=j.target_mib,
+                                    resolution=j.resolution,
+                                    model_dir=j.model_dir, model_sha256=j.model_sha256,
+                                    language=j.language, subtitle_format=j.subtitle_format,
+                                    status='pending', source_size=j.source.stat().st_size,
+                                    source_mtime_ns=j.source.stat().st_mtime_ns))
+            else:
+                records.append({'id':j.id,'source':str(j.source),'status':'pending',
+                                'encoder':j.profile.encoder,'preset':j.profile.preset,'quality':j.quality,
+                                'output_dir':str(j.output),
+                                'processing':asdict(j.options),'start':j.start,'length':j.length})
         def save():
             # Atomic replacement prevents a power loss leaving a truncated queue record.
             temporary = report.with_suffix('.json.tmp')
             try:
                 with temporary.open('x', encoding='utf-8') as stream:
-                    json.dump({'schema_version':1,'jobs':records},stream,ensure_ascii=False,indent=2)
+                    json.dump({'schema_version':2 if media_mode else 1,'jobs':records},stream,ensure_ascii=False,indent=2)
                     stream.flush()
                     import os
                     os.fsync(stream.fileno())
@@ -66,8 +88,29 @@ class QueueRunner:
             record=records[index]
             started=time.perf_counter()
             record['status']='running'
+            record['started_at'] = time.time()
             save()
             try:
+                if isinstance(job, MediaTask):
+                    if (job.source.stat().st_size != record['source_size'] or
+                            job.source.stat().st_mtime_ns != record['source_mtime_ns']):
+                        raise ValueError('Kaynak dosya kuyruğa eklenmesinden beri değişti.')
+                    executor = MediaTaskRunner(self.ffmpeg, self.ffprobe)
+                    with self.lock:
+                        self.current = executor
+                        if self.cancelled.is_set():
+                            executor.cancel()
+                    def notify(value, message, log):
+                        stage = {'Hazırlanıyor':'preparing', 'İşleniyor':'processing', 'Doğrulanıyor':'verifying', 'Tamamlandı':'completed'}.get(message, 'processing')
+                        record['stage'] = stage
+                        record['percent'] = value
+                        progress(value, f'İş {index+1}/{len(jobs)} • {message}', log)
+                    def record_plan(plan):
+                        record['plan'] = asdict(plan)
+                        save()
+                    target, log = executor.run(job, notify, on_plan=record_plan)
+                    record.update(status='completed', stage='completed', percent=100, output=str(target), log=str(log), bytes=target.stat().st_size)
+                    continue
                 media=probe(job.source,job.ffprobe)
                 encoder=Encoder(self.tuning,job.options)
                 with self.lock:
@@ -82,13 +125,18 @@ class QueueRunner:
                               encoded_seconds=media.duration if job.start is None else min(job.length,media.duration-job.start))
             except Cancelled as exc:
                 record.update(status='cancelled',error=str(exc))
+                if isinstance(job, MediaTask):
+                    record['error_info'] = classify_media_error(exc, record.get('stage', 'preparing'))
                 self.cancelled.set()
             except Exception as exc:
                 record.update(status='failed',error=str(exc))
+                if isinstance(job, MediaTask):
+                    record['error_info'] = classify_media_error(exc, record.get('stage', 'preparing'))
                 if stop_on_error:
                     break
             finally:
                 record['elapsed_seconds']=round(time.perf_counter()-started,3)
+                record['finished_at']=time.time()
                 with self.lock:
                     self.current=None
                 save()
@@ -104,8 +152,9 @@ def recover_queue_report(path, ffmpeg, ffprobe):
     if path.stat().st_size > 2 * 1024 * 1024:
         raise ValueError('Kuyruk raporu çok büyük.')
     data = json.loads(path.read_text(encoding='utf-8-sig'))
-    if not isinstance(data, dict) or data.get('schema_version') != 1:
+    if not isinstance(data, dict) or data.get('schema_version') not in (1, 2):
         raise ValueError('Desteklenmeyen kuyruk raporu.')
+    media_mode = data['schema_version'] == 2
     records = data.get('jobs')
     if not isinstance(records, list) or len(records) > 1000:
         raise ValueError('Geçersiz kuyruk listesi.')
@@ -128,6 +177,28 @@ def recover_queue_report(path, ffmpeg, ffprobe):
         source = record.get('source')
         if not isinstance(source, str) or not source or not Path(source).is_file():
             raise ValueError('Kaynak video bulunamadı: ' + str(source))
+        if media_mode and 'kind' in record:
+            if (type(record.get('source_size')) is not int or
+                    type(record.get('source_mtime_ns')) is not int or
+                    Path(source).stat().st_size != record['source_size'] or
+                    Path(source).stat().st_mtime_ns != record['source_mtime_ns']):
+                raise ValueError('Kurtarılacak kaynak dosya değişmiş.')
+            output = record.get('output')
+            if not isinstance(output, str) or not output:
+                raise ValueError('Geçersiz çıktı yolu.')
+            recovered.append(MediaTask(
+                source=Path(source), output=Path(output), kind=record.get('kind'),
+                container=record.get('container'), video_codec=record.get('video_codec'),
+                audio_format=record.get('audio_format'), audio_stream=record.get('audio_stream'),
+                audio_bitrate_kbps=record.get('audio_bitrate_kbps'),
+                audio_channels=record.get('audio_channels'),
+                audio_sample_rate=record.get('audio_sample_rate'),
+                crf=record.get('crf', 23), compression=record.get('compression'),
+                target_mib=record.get('target_mib'), resolution=record.get('resolution', 'source'),
+                model_dir=record.get('model_dir'), model_sha256=record.get('model_sha256'),
+                language=record.get('language', 'auto'), subtitle_format=record.get('subtitle_format', 'srt'),
+                id=identifier))
+            continue
         profile = next((p for p in (*PROFILES, GPU_PROFILE)
                         if p.encoder == record.get('encoder') and p.preset == record.get('preset')),None)
         quality = record.get('quality')

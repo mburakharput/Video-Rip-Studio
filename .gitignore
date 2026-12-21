@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+build/
+delivery/
+.venv/
+
+ffmpeg/
+
+toolchain/
+release/*.exe
+release/*.zip
+
+# Generated build metadata and outputs
+/video_rip_studio/_build_version.py
+/dist/
+/build/
+/ffmpeg/
