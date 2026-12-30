@@ -27,7 +27,7 @@
 - **FFmpeg Conversion & Filtering:** Resolution, audio streams, codec profiles, and advanced FFmpeg filter options.
 - **Atomic Job Queue & Recovery:** Queue states are written atomically to the `kuyruk-*.json` report. After an interruption or shutdown, completed jobs are skipped and remaining jobs can be safely resumed.
 - **Source File Safety:** No source video is automatically deleted; output verification and quality comparison are supported.
-- **Signed Update Infrastructure:** Secure distribution through verification of valid signed manifests ([GUNCELLEME_IMZA_SOZLESMESI.md](GUNCELLEME_IMZA_SOZLESMESI.md)).
+- **Signed Update Infrastructure:** Secure distribution through verification of valid signed manifests ([docs/GUNCELLEME_IMZA_SOZLESMESI.md](docs/GUNCELLEME_IMZA_SOZLESMESI.md)).
 
 ---
 
@@ -59,8 +59,10 @@ Video-Rip-Studio/
 ├── assets/              # Icons and visual assets
 ├── installer/           # Installer configurations
 ├── tests/               # Automated test suite
-├── docs/                # Project history and technical documentation
-├── KULLANIM.md          # Detailed user guide
+├── docs/                # User guide and technical documentation
+│   ├── KULLANIM.md
+│   ├── GUNCELLEME_IMZA_SOZLESMESI.md
+│   └── THIRD_PARTY.md
 └── build-windows.ps1    # Windows build script
 ```
 

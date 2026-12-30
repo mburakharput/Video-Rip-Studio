@@ -2178,7 +2178,7 @@ class Window(QMainWindow):
             'GPU modunda çözme ve filtreler CPU üzerinde çalışır.\n\n'
             'Çıktı MKV / HEVC 10-bit; ses ve altyazılar kopyalanır. Kaynak korunur. '
             'HDR için deneysel SDR ton eşleme seçilebilir; HDR koruma desteklenmez. Hata halinde loga bakın; sessizce CPU moduna geçilmez.\n'
-            'Ayarları JSON olarak kaydedip yükleyebilirsiniz. Ses / filtreler sekmesi isteğe bağlıdır. Kuyruk işleri ayarlarıyla sırayla çalışır; karşılaştırma aynı kesitte süre ve boyut raporu üretir. Filtreler varsayılan kapalıdır. Ayrıntılar: KULLANIM.md.')
+            'Ayarları JSON olarak kaydedip yükleyebilirsiniz. Ses / filtreler sekmesi isteğe bağlıdır. Kuyruk işleri ayarlarıyla sırayla çalışır; karşılaştırma aynı kesitte süre ve boyut raporu üretir. Filtreler varsayılan kapalıdır. Ayrıntılar: docs/KULLANIM.md.')
 
     def closeEvent(self, event):
         if ((getattr(self, 'component_worker', None) and self.component_worker.isRunning()) or

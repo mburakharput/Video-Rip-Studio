@@ -27,7 +27,7 @@
 - **FFmpeg Dönüştürme & Filtreleme:** Çözünürlük, ses akışı, kodek profilleri ve gelişmiş FFmpeg filtre seçenekleri.
 - **Atomik İş Kuyruğu & Kurtarma:** Kuyruk durumları `kuyruk-*.json` raporuna atomik olarak yazılır; kesinti veya kapanma sonrası tamamlanan işler atlanarak kalan işler güvenle devam ettirilebilir.
 - **Kaynak Dosya Güvenliği:** Hiçbir kaynak video otomatik olarak silinmez; çıktı doğrulaması ve kalite karşılaştırması desteklenir.
-- **İmzalı Güncelleme Altyapısı:** Geçerli imzalı manifest doğrulamasıyla güvenli dağıtım ([GUNCELLEME_IMZA_SOZLESMESI.md](GUNCELLEME_IMZA_SOZLESMESI.md)).
+- **İmzalı Güncelleme Altyapısı:** Geçerli imzalı manifest doğrulamasıyla güvenli dağıtım ([docs/GUNCELLEME_IMZA_SOZLESMESI.md](docs/GUNCELLEME_IMZA_SOZLESMESI.md)).
 
 ---
 
@@ -59,8 +59,10 @@ Video-Rip-Studio/
 ├── assets/              # Simge ve görsel kaynaklar
 ├── installer/           # Kurulum yapılandırmaları
 ├── tests/               # Otomatik test paketi
-├── docs/                # Proje geçmişi ve teknik belgeler
-├── KULLANIM.md          # Ayrıntılı kullanım kılavuzu
+├── docs/                # Kullanım kılavuzu ve teknik belgeler
+│   ├── KULLANIM.md
+│   ├── GUNCELLEME_IMZA_SOZLESMESI.md
+│   └── THIRD_PARTY.md
 └── build-windows.ps1    # Windows derleme betiği
 ```
 

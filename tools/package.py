@@ -18,8 +18,9 @@ if not (app/'ffmpeg'/'ffmpeg.exe').is_file() or not (app/'ffmpeg'/'LICENSE').is_
     raise RuntimeError('Bundled FFmpeg and license are required.')
 if str(app/'ffmpeg') not in result.get('ffmpeg',''):
     raise RuntimeError('Self-test must use bundled FFmpeg.')
-for name in ('KULLANIM.md','THIRD_PARTY.md','LICENSE'):
-    shutil.copy2(root/name, app/name)
+for name in ('KULLANIM.md','THIRD_PARTY.md'):
+    shutil.copy2(root/'docs'/name, app/name)
+shutil.copy2(root/'LICENSE', app/'LICENSE')
 notices = app/'THIRD_PARTY_LICENSES'
 notices.mkdir(exist_ok=True)
 shutil.copy2(Path(sys.base_prefix)/'LICENSE.txt',notices/'Python-LICENSE.txt')
@@ -45,7 +46,7 @@ for folder in ('video_rip_studio','tests','tools'):
     sources.extend((root/folder).rglob('*.py'))
 sources.extend((root/'assets').rglob('*'))
 sources.extend((root/'docs').rglob('*.md'))
-sources += [root/name for name in ('build-windows.ps1','test-windows.ps1','windows-build.json','README.md','GUNCELLEME_IMZA_SOZLESMESI.md','run_studio.py','requirements.txt','KULLANIM.md','THIRD_PARTY.md','LICENSE','.gitignore','tools/build.ps1','VideoRipStudio.spec','installer/VideoRipStudio.iss','release/README-public.md')]
+sources += [root/name for name in ('build-windows.ps1','test-windows.ps1','windows-build.json','README.md','run_studio.py','requirements.txt','LICENSE','.gitignore','tools/build.ps1','VideoRipStudio.spec','installer/VideoRipStudio.iss','release/README-public.md')]
 archive(delivery/f'Video-Rip-Studio-v{__version__}-Kaynak.zip',sources,root)
 checksums = []
 for p in sorted(delivery.glob('*.zip')):
