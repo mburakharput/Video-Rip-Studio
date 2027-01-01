@@ -40,7 +40,7 @@ def _approved_requirement(component):
 
 
 def _run(argv, timeout=20):
-    process = subprocess.run(argv, capture_output=True, text=True, errors='replace',
+    process = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', errors='replace',
                              timeout=timeout,
                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     output = ((process.stdout or '') + '\n' + (process.stderr or '')).strip()

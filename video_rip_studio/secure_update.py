@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -87,6 +88,17 @@ def verify_manifest(release, raw_manifest: bytes, signature_b64: bytes, trusted_
 
 def _read_limited(url, max_bytes, opener=urlopen):
     with opener(Request(url,headers={'User-Agent':'VideoRipStudio-updater'}),timeout=30) as response:
+        final = getattr(response, 'geturl', lambda: url)()
+        if final and urlparse(final).scheme != 'https':
+            raise UpdateSecurityError('Güvenli olmayan yönlendirme (HTTPS gerekli).')
+        advertised = getattr(response, 'headers', {}).get('Content-Length') if getattr(response, 'headers', None) is not None else None
+        if advertised is not None:
+            try:
+                expected_len = int(advertised)
+            except (TypeError, ValueError) as exc:
+                raise UpdateSecurityError('Geçersiz Content-Length başlığı.') from exc
+            if expected_len < 0 or expected_len > max_bytes:
+                raise UpdateSecurityError('İndirilen dosya izin verilen boyutu aşıyor.')
         data = response.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise UpdateSecurityError('İndirilen dosya izin verilen boyutu aşıyor.')
@@ -119,6 +131,17 @@ def download_verified_installer(details, target_dir, opener=urlopen):
     count = 0
     try:
         with opener(Request(details['url'],headers={'User-Agent':'VideoRipStudio-updater'}),timeout=60) as response, part.open('xb') as output:
+            final = getattr(response, 'geturl', lambda: details['url'])()
+            if final and urlparse(final).scheme != 'https':
+                raise UpdateSecurityError('Güvenli olmayan kurulum yönlendirmesi (HTTPS gerekli).')
+            advertised = getattr(response, 'headers', {}).get('Content-Length') if getattr(response, 'headers', None) is not None else None
+            if advertised is not None:
+                try:
+                    expected_len = int(advertised)
+                except (TypeError, ValueError) as exc:
+                    raise UpdateSecurityError('Geçersiz Content-Length başlığı.') from exc
+                if expected_len < 0 or expected_len > size:
+                    raise UpdateSecurityError('Sunucu beklenenden büyük dosya bildiriyor.')
             while True:
                 chunk = response.read(1024*1024)
                 if not chunk:

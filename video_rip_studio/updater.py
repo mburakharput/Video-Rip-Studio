@@ -7,6 +7,7 @@ computed from the version.
 """
 import json
 import re
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from . import __version__
 from .secure_update import (REPOSITORY, TAG_PREFIX, MANIFEST_NAME,
@@ -83,6 +84,10 @@ def check_latest():
             'User-Agent':'VideoRipStudio/'+__version__,
             'Accept':'application/vnd.github+json'})
         with urlopen(request,timeout=10) as response:
+            final=getattr(response,'geturl',lambda:API_URL)()
+            parsed=urlparse(final)
+            if parsed.scheme!='https' or parsed.hostname!='api.github.com':
+                raise UpdateSecurityError('Beklenmeyen GitHub API yönlendirmesi.')
             body=response.read(MAX_RESPONSE_BYTES+1)
         if len(body)>MAX_RESPONSE_BYTES:
             raise ValueError('Güncelleme yanıtı çok büyük.')
